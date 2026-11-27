@@ -11,6 +11,7 @@ from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge, UnsupportedMediaType
 
 from .pipeline import run
+from .breakpoint_model.sample_voucher import build_sample_vouchers
 
 MODULES = (('machine_reel', '机台抄表'), ('grade_change', '纸种换线'), ('wet_signals', '湿部特征'), ('breakpoint_model', '断纸拟合'), ('release_order', '质检处置'), ('spool_audit', '班组对账'))
 application = Flask(__name__, static_folder="web/static", template_folder="web/templates")
@@ -83,6 +84,22 @@ def stage_evidence(module):
     return jsonify(run_id=result["run_id"], **result["stages"][positions[module]])
 
 
+@application.get("/api/sample-vouchers")
+@application.get("/api/vouchers")
+def sample_voucher_evidence():
+    from .pipeline import SHIFT_END, load_shift
+    raw_cutoff = request.args.get("cutoff", request.args.get("as_of"))
+    try:
+        cutoff = SHIFT_END if raw_cutoff is None else int(raw_cutoff)
+        if not 0 <= cutoff <= 10_000_000:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify(code="INVALID_CUTOFF", message="截止点需为 0 到 10000000 之间的整数"), 400
+    data = load_shift()
+    report = build_sample_vouchers(data["verified"], data["faults"], as_of=cutoff)
+    return jsonify(report)
+
+
 @application.errorhandler(RequestEntityTooLarge)
 def request_too_large(_error):
     return jsonify(code="REQUEST_TOO_LARGE", message="请求内容超出 8 KiB"), 413
@@ -94,6 +111,10 @@ def main():
     evaluate = commands.add_parser("evaluate", help="执行本地样例并输出业务证据")
     evaluate.add_argument("--capacity", type=int)
     evaluate.add_argument("--output", type=Path)
+    vouchers_cmd = commands.add_parser("vouchers", help="签发下一班训练/验收样本凭证")
+    vouchers_cmd.add_argument("--cutoff", type=int, default=255)
+    vouchers_cmd.add_argument("--markdown", action="store_true")
+    vouchers_cmd.add_argument("--output", type=Path)
     serve = commands.add_parser("serve", help="启动浏览服务")
     serve.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
@@ -101,6 +122,17 @@ def main():
         from waitress import serve as serve_wsgi
         initial_snapshot()
         serve_wsgi(application, host="0.0.0.0", port=args.port)
+        return
+    if args.command == "vouchers":
+        from .pipeline import load_shift
+        report = build_sample_vouchers(load_shift()["verified"],
+                                       load_shift()["faults"], as_of=args.cutoff)
+        text = report["document"] if args.markdown else json.dumps(
+            report, ensure_ascii=False, indent=2, allow_nan=False)
+        if args.output:
+            args.output.write_text(text + "\n", encoding="utf-8")
+        else:
+            print(text)
         return
     try:
         capacity = parse_capacity(args.capacity) if args.capacity is not None else None

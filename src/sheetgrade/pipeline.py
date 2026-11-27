@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from . import breakpoint_model, grade_change, machine_reel, release_order, spool_audit, wet_signals
+from .breakpoint_model.sample_voucher import AliasDict, build_sample_vouchers
 from .grade_change.service import grade_at
 
 
@@ -72,17 +73,20 @@ def run(capacity: int | None = None) -> dict:
     work = merge_for_release(mapped + [row for row in meters['records'] if not row['ready']], signals['records'], fits['records'])
     orders = release_order.evaluate(work, capacity=capacity if capacity is not None else DEFAULT_CAPACITY)
     audit = spool_audit.evaluate(data['verified'], as_of=SHIFT_END)
+    vouchers = build_sample_vouchers(data['verified'], data['faults'], as_of=SHIFT_END)
     ready = orders['records']
     placement = Counter(row['state'] for row in ready)
-    return {
-        'reconciliation': {
+    result = {
+        'sample_vouchers': vouchers,
+        'reconciliation': AliasDict({
             'counter_continuity': machine_reel.summarize_reels(meters),
             'shift_grade_minutes': grade_change.audit_grade_timeline(plans['records']),
             'press_control': wet_signals.track_press_change(signals['records']),
             'lab_options': release_order.stress_laboratory(work),
             'model_diagnostics': breakpoint_model.compare_supporting_cast(judged,history=data['faults'],cutoff=TRAINING_END),
             'grade_reliability': spool_audit.audit_grade_backtest(data['verified'],as_of=SHIFT_END),
-        },
+            'sample_vouchers': vouchers,
+        }),
         'metrics': {'本班卷次': len(ready), '模型可判': sum(row['model_ready'] for row in ready),
                     '继续生产': placement['继续生产'], '实验室席位': sum(row['review_slot'] is not None for row in ready)},
         'columns': {'reel':'纸卷', 'machine':'机台', 'grade':'纸种', 'break_probability':'断纸风险',
@@ -100,3 +104,4 @@ def run(capacity: int | None = None) -> dict:
                       ('班组对账','仅核对已有化验完结凭证的纸卷',audit),
                    ]],
     }
+    return AliasDict(result)

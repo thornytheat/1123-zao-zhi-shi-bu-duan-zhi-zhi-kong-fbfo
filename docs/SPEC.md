@@ -87,3 +87,16 @@
 ## 换线和化验复盘
 
 工作台运行证据包含纸种有效期的分钟对账、双侧 CUSUM 真空趋势、不同化验席位的留样损失、CART 单轴反事实及按纸种的可靠性数据。反事实只回放模型对小幅单轴变化的响应，证据保留原路径、目标范围、叶分组样本和阈值变化。稳定分钟与换线、闲置、冲突分钟相加等于班次长度。化验可靠性逐纸种保存已结卷次与磅单体量，概率分箱包含最高档上端点。
+
+## 下一班样本凭证
+
+入口 `sheetgrade.breakpoint_model.build_sample_vouchers(verified, faults, as_of=截止点)`（`sheetgrade.spool_audit` 同名转发），也可直接传入整包样例 JSON。凭证沿用班组对账的结单标签，在断纸拟合工作台按纸卷归集多个抄表窗口：
+
+- `confirmed=false` 计 `NOT_CONFIRMED`；`captured <= finalized <= as_of` 不成立（结单晚于截止点）计 `OUTSIDE_AUDIT_WINDOW`；同卷多份不一致结单计 `GRADE_SAMPLE_CONFLICT`，均不进入正式样本。
+- 窗口水位不满足 `period <= observed < as_of`（未走完观察窗，含 `observed == as_of`）的纸卷整卷列入 `watch`（留观），不计入覆盖或训练/验收数量。
+- 同一纸卷的全部窗口整体分配到 `train` 或 `acceptance`，纸卷不跨两侧，杜绝数据泄漏。
+- 分纸种按时间水位确定性排序，早段训练、晚段验收（验收只从保住训练下限后的余量切出）；纸卷数达到 `min_train`（默认 5，与 CART 最小叶一致）才 `can_train_next_shift=true`，否则 `decision=KEEP_CURRENT_MODEL` 保留当前模型。留观样本永不计作覆盖。
+- 分组、凭证总号 `manifest_id` 与训练/验收凭证编号均由截止点和排序后纸卷集合的稳定摘要派生；同一截止点重跑结果完全一致，乱序输入不影响结果。
+
+返回含 `vouchers`、`grades`（逐纸种 `train/acceptance/watch` 名单与结论）、`train/acceptance/watch`、`excluded`、`exclusions`、`counts`、`leak_free` 及中文 `document`。`GET /api/sample-vouchers?cutoff=255` 返回同一凭证。
+
